@@ -1,0 +1,70 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        python-version: ['3.11', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Python syntax and self-test
+        run: |
+          python -m py_compile provider_catalog_sync.py
+          python provider_catalog_sync.py --self-test
+          python provider_catalog_sync.py --version
+
+      - name: PowerShell syntax
+        shell: pwsh
+        run: |
+          $errors = $null
+          $tokens = $null
+          foreach ($file in @('install.ps1', 'provider_catalog_sync_control.ps1')) {
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $PWD $file),
+              [ref]$tokens,
+              [ref]$errors
+            )
+            if ($errors.Count) {
+              $errors | Format-List
+              exit 1
+            }
+          }
+
+      - name: Temporary install lifecycle
+        shell: pwsh
+        run: |
+          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'codex-home'
+          New-Item -ItemType Directory -Path $env:CODEX_HOME -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $env:CODEX_HOME 'config.toml') `
+            -Value 'model_provider = "openai"' -Encoding ASCII
+          & .\install.ps1 -NoStartup
+          $control = Join-Path $env:CODEX_HOME 'tools\provider_catalog_sync_control.ps1'
+          $status = & $control -Action Status
+          if (-not $status.ScriptInstalled -or $status.StartupEnabled) {
+            throw 'Unexpected post-install status'
+          }
+          & $control -Action Start
+          Start-Sleep -Seconds 1
+          $status = & $control -Action Status
+          if (-not $status.Running) {
+            throw 'Sync process did not start'
+          }
+          & $control -Action Stop
+          & $control -Action Uninstall
+          if (Test-Path -LiteralPath (Join-Path $env:CODEX_HOME 'tools\provider_catalog_sync.py')) {
+            throw 'Uninstall did not remove the sync script'
+          }
