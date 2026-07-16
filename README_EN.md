@@ -16,6 +16,22 @@ The active `model_provider` from `config.toml` is applied to:
 
 User messages, assistant responses, API keys, authentication state, titles, and working directories are not modified.
 
+## 0.1.1-beta.1 behavior
+
+This beta keeps the original repair cadence:
+
+- Read `config.toml` every second to detect provider switches.
+- Synchronize immediately when the provider changes.
+- Verify every 15 seconds to repair metadata rewritten by Codex or Codex++ reindexing.
+
+The new optimization is a rollout metadata cache:
+
+- The first scan reads the first line of each `rollout-*.jsonl` file and caches file size, modification time, and provider metadata.
+- Later scans reuse the cache when file size and modification time have not changed.
+- New or modified rollout files are still read and repaired normally.
+
+This reduces repeated JSONL open/read/parse work without changing the original continuous repair model.
+
 ## Requirements
 
 - Windows 10/11
@@ -46,6 +62,7 @@ $Control = "$HOME\.codex\tools\provider_catalog_sync_control.ps1"
 & $Control -Action Status
 & $Control -Action Start
 & $Control -Action Stop
+& $Control -Action Once
 & $Control -Action Disable
 & $Control -Action Enable
 & $Control -Action Uninstall

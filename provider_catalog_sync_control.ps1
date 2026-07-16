@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Status', 'Start', 'Stop', 'Enable', 'Disable', 'Uninstall')]
+    [ValidateSet('Status', 'Start', 'Stop', 'Once', 'Enable', 'Disable', 'Uninstall')]
     [string]$Action = 'Status',
     [switch]$RemoveGeneratedData
 )
@@ -37,6 +37,19 @@ function Resolve-Pythonw {
         }
     }
     throw 'pythonw.exe was not found. Install Python 3.11 or newer first.'
+}
+
+function Resolve-Python {
+    $Command = Get-Command python.exe -ErrorAction SilentlyContinue
+    if ($Command) {
+        return $Command.Source
+    }
+    $Pythonw = Resolve-Pythonw
+    $Python = Join-Path (Split-Path -Parent $Pythonw) 'python.exe'
+    if (Test-Path -LiteralPath $Python) {
+        return $Python
+    }
+    throw 'python.exe was not found. Install Python 3.11 or newer first.'
 }
 
 function Get-SyncProcesses {
@@ -128,6 +141,13 @@ switch ($Action) {
     'Stop' {
         $Stopped = Stop-SyncProcess
         Write-Output "Stopped processes: $Stopped. Startup setting was not changed."
+    }
+    'Once' {
+        if (-not (Test-Path -LiteralPath $ScriptPath)) {
+            throw "Sync script not found: $ScriptPath"
+        }
+        $PythonPath = Resolve-Python
+        & $PythonPath $ScriptPath --once
     }
     'Enable' {
         Enable-Startup

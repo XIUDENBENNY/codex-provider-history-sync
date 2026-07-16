@@ -27,7 +27,7 @@ POLL_SECONDS = 1.0
 VERIFY_SECONDS = 15.0
 BACKUP_KEEP_COUNT = 10
 SESSION_META_PADDING = 64
-VERSION = "0.1.0"
+VERSION = "0.1.1-beta.1"
 TARGETS = (
     (Path("state_5.sqlite"), "threads"),
     (Path("sqlite") / "codex-dev.db", "local_thread_catalog"),
@@ -53,6 +53,15 @@ class SessionScan:
     matched: int
     skipped: int
     changes: list[SessionChange]
+
+
+@dataclass(frozen=True)
+class SessionCacheEntry:
+    file_size: int
+    mtime_ns: int
+    original_line: bytes
+    model_provider: str | None
+    is_session_meta: bool
 
 
 def codex_home() -> Path:
@@ -178,29 +187,73 @@ def rewrite_session_meta_line(line: bytes, provider: str) -> bytes | None:
     return next_line
 
 
-def collect_session_changes(home: Path, provider: str) -> SessionScan:
+def parse_session_meta_provider(line: bytes) -> tuple[str | None, bool]:
+    record = json.loads(line.decode("utf-8-sig"))
+    if record.get("type") != "session_meta" or not isinstance(record.get("payload"), dict):
+        return None, False
+    model_provider = record["payload"].get("model_provider")
+    return (model_provider if isinstance(model_provider, str) else None), True
+
+
+def collect_session_changes(
+    home: Path,
+    provider: str,
+    cache: dict[Path, SessionCacheEntry] | None = None,
+) -> SessionScan:
     total = 0
     matched = 0
     skipped = 0
     changes: list[SessionChange] = []
+    seen: set[Path] = set()
     for root_name in SESSION_ROOTS:
         root = home / root_name
         if not root.exists():
             continue
         for path in sorted(root.rglob("rollout-*.jsonl")):
             total += 1
+            seen.add(path)
             try:
                 stat = path.stat()
+                entry = cache.get(path) if cache is not None else None
+                if (
+                    entry is not None
+                    and entry.file_size == stat.st_size
+                    and entry.mtime_ns == stat.st_mtime_ns
+                ):
+                    if entry.is_session_meta and entry.model_provider == provider:
+                        matched += 1
+                    elif entry.is_session_meta and entry.model_provider is not None:
+                        next_line = rewrite_session_meta_line(entry.original_line, provider)
+                        if next_line is None:
+                            skipped += 1
+                            continue
+                        changes.append(
+                            SessionChange(
+                                path=path,
+                                original_line=entry.original_line,
+                                next_line=next_line,
+                                file_size=stat.st_size,
+                                mtime_ns=stat.st_mtime_ns,
+                            )
+                        )
+                    else:
+                        skipped += 1
+                    continue
+
                 with path.open("rb") as session_file:
                     original_line = session_file.readline()
+                model_provider, is_session_meta = parse_session_meta_provider(original_line)
+                if cache is not None:
+                    cache[path] = SessionCacheEntry(
+                        file_size=stat.st_size,
+                        mtime_ns=stat.st_mtime_ns,
+                        original_line=original_line,
+                        model_provider=model_provider,
+                        is_session_meta=is_session_meta,
+                    )
                 next_line = rewrite_session_meta_line(original_line, provider)
                 if next_line is None:
-                    record = json.loads(original_line.decode("utf-8-sig"))
-                    if (
-                        record.get("type") == "session_meta"
-                        and isinstance(record.get("payload"), dict)
-                        and record["payload"].get("model_provider") == provider
-                    ):
+                    if is_session_meta and model_provider == provider:
                         matched += 1
                     else:
                         skipped += 1
@@ -215,7 +268,13 @@ def collect_session_changes(home: Path, provider: str) -> SessionScan:
                     )
                 )
             except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+                if cache is not None:
+                    cache.pop(path, None)
                 skipped += 1
+    if cache is not None:
+        for cached_path in list(cache):
+            if cached_path not in seen:
+                cache.pop(cached_path, None)
     return SessionScan(total=total, matched=matched, skipped=skipped, changes=changes)
 
 
@@ -333,7 +392,13 @@ def update_session(change: SessionChange) -> None:
             temporary.unlink()
 
 
-def synchronize(home: Path, provider: str, logger: logging.Logger, reason: str) -> dict[str, object]:
+def synchronize(
+    home: Path,
+    provider: str,
+    logger: logging.Logger,
+    reason: str,
+    session_cache: dict[Path, SessionCacheEntry] | None = None,
+) -> dict[str, object]:
     changed_targets: list[tuple[Path, str]] = []
     before: dict[str, dict[str, int]] = {}
     for relative_path, table in TARGETS:
@@ -346,7 +411,7 @@ def synchronize(home: Path, provider: str, logger: logging.Logger, reason: str) 
         if mismatched:
             changed_targets.append((path, table))
 
-    session_scan = collect_session_changes(home, provider)
+    session_scan = collect_session_changes(home, provider, session_cache)
 
     if not changed_targets and not session_scan.changes:
         return {
@@ -370,8 +435,19 @@ def synchronize(home: Path, provider: str, logger: logging.Logger, reason: str) 
     for change in session_scan.changes:
         try:
             update_session(change)
+            if session_cache is not None:
+                next_size = change.file_size + len(change.next_line) - len(change.original_line)
+                session_cache[change.path] = SessionCacheEntry(
+                    file_size=next_size,
+                    mtime_ns=change.mtime_ns,
+                    original_line=change.next_line,
+                    model_provider=provider,
+                    is_session_meta=True,
+                )
             updated_sessions += 1
         except (OSError, RuntimeError) as error:
+            if session_cache is not None:
+                session_cache.pop(change.path, None)
             failed_sessions.append(str(change.path))
             logger.warning("会话元数据同步跳过: %s", error)
     updated_by_table: dict[str, int] = {}
@@ -430,6 +506,7 @@ def watch(home: Path, logger: logging.Logger) -> int:
 
     logger.info("同步器启动 home=%s", home)
     last_provider: str | None = None
+    session_cache: dict[Path, SessionCacheEntry] = {}
     next_verify = 0.0
     try:
         while True:
@@ -443,6 +520,7 @@ def watch(home: Path, logger: logging.Logger) -> int:
                         provider,
                         logger,
                         "provider_changed" if provider_changed else "periodic_verify",
+                        session_cache=session_cache,
                     )
                     last_provider = provider
                     next_verify = now + VERIFY_SECONDS
