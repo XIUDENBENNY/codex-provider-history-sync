@@ -93,6 +93,13 @@ def canonical_windows_path(value: str | Path) -> str:
     return os.path.normcase(os.path.normpath(os.path.abspath(text)))
 
 
+def relative_manifest_path(path: Path, root: Path) -> str:
+    """Return a stable relative path, expanding Windows 8.3 aliases first."""
+    canonical_path = Path(os.path.realpath(path))
+    canonical_root = Path(os.path.realpath(root))
+    return canonical_path.relative_to(canonical_root).as_posix()
+
+
 def table_columns(connection: sqlite3.Connection, table: str) -> list[str]:
     exists = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
@@ -536,7 +543,7 @@ def create_backup(root: Path) -> Path:
         "rollouts": [
             {
                 "id": item.thread_id,
-                "path": item.path.relative_to(root).as_posix(),
+                "path": relative_manifest_path(item.path, root),
                 "bytes": item.path.stat().st_size,
                 "mtime_ns": item.path.stat().st_mtime_ns,
                 "archived": item.archived,
@@ -834,7 +841,7 @@ def write_session_meta_backup(backup: Path, changes: list[Rollout], root: Path) 
         records.append(
             {
                 "id": rollout.thread_id,
-                "path": rollout.path.relative_to(root).as_posix(),
+                "path": relative_manifest_path(rollout.path, root),
                 "first_line_base64": base64.b64encode(first_line).decode("ascii"),
                 "sha256_first_line_before": hashlib.sha256(first_line).hexdigest(),
                 "file_bytes_before": stat.st_size,
@@ -1380,7 +1387,7 @@ def create_test_state_database(path: Path) -> None:
 
 def self_test() -> None:
     with tempfile.TemporaryDirectory(prefix="codex-history-recovery-") as temp_dir:
-        root = Path(temp_dir)
+        root = Path(temp_dir).resolve()
         session_dir = root / "sessions" / "2026" / "08" / "06"
         session_dir.mkdir(parents=True)
         legacy_project = root / "legacy-project"
