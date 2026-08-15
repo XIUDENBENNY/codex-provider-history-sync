@@ -1,36 +1,24 @@
 # Codex Provider History Sync
 
-A temporary Windows compatibility tool that keeps all local Codex conversations visible when switching between an official subscription and third-party API providers.
+Windows compatibility and recovery tools that keep local Codex history, recent tasks, and project assignments visible when switching between the official subscription and third-party API providers.
 
-The native Codex++ fix is tracked in [CodexPlusPlus PR #1438](https://github.com/BigPizzaV3/CodexPlusPlus/pull/1438).
+> Explicit repair and provider-sync actions modify metadata under `%CODEX_HOME%`. Every write operation creates a backup first, but you should still back up important data before use.
 
-> This tool modifies local provider metadata. Back up important Codex data before using it.
+## What's included in v0.2.0
 
-## What it synchronizes
+- `provider_catalog_sync.py` 2.2.0: audits, backs up, and synchronizes provider metadata and project assignments.
+- `codex_history_recovery.py` 3.0.0: rebuilds the desktop catalog, recent-task metadata, and project mappings.
+- `codex_provider_switch_bridge.py` 1.5.0: performs fast metadata synchronization around Codex++ provider switches.
+- `provider_catalog_sync_control.ps1`: provides a single post-install control surface.
 
-The active `model_provider` from `config.toml` is applied to:
+The tools can reconcile:
 
 1. `session_meta.model_provider` on the first line of each `rollout-*.jsonl`
 2. `threads.model_provider` in `state_5.sqlite`
-3. `local_thread_catalog.model_provider` in `sqlite/codex-dev.db`
+3. the local thread catalog in `sqlite/codex-dev.db`
+4. project and task assignments in `.codex-global-state.json`
 
-User messages, assistant responses, API keys, authentication state, titles, and working directories are not modified.
-
-## 0.1.1-beta.1 behavior
-
-This beta keeps the original repair cadence:
-
-- Read `config.toml` every second to detect provider switches.
-- Synchronize immediately when the provider changes.
-- Verify every 15 seconds to repair metadata rewritten by Codex or Codex++ reindexing.
-
-The new optimization is a rollout metadata cache:
-
-- The first scan reads the first line of each `rollout-*.jsonl` file and caches file size, modification time, and provider metadata.
-- Later scans reuse the cache when file size and modification time have not changed.
-- New or modified rollout files are still read and repaired normally.
-
-This reduces repeated JSONL open/read/parse work without changing the original continuous repair model.
+Conversation bodies, API keys, and authentication credentials are not published and are not intentionally modified.
 
 ## Requirements
 
@@ -38,62 +26,82 @@ This reduces repeated JSONL open/read/parse work without changing the original c
 - Python 3.11+
 - The default `%USERPROFILE%\.codex` directory, or a configured `CODEX_HOME`
 
-Only the Python standard library is used.
+Only the Python standard library is required.
 
 ## Install
 
-Download and extract a release, then run from PowerShell:
+Download and extract a release, then run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Install without enabling Windows startup:
+The default installation enables deferred safe synchronization, which writes only after related apps have closed. Install without a startup entry:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -NoStartup
 ```
 
-## Control
+## Common commands
 
 ```powershell
 $Control = "$HOME\.codex\tools\provider_catalog_sync_control.ps1"
 
-& $Control -Action Status
-& $Control -Action Start
-& $Control -Action Stop
-& $Control -Action Once
-& $Control -Action Disable
-& $Control -Action Enable
-& $Control -Action Uninstall
-& $Control -Action Uninstall -RemoveGeneratedData
+# Read-only checks
+& $Control -Action Audit
+& $Control -Action ProviderPlan
+& $Control -Action HistoryPlan
+
+# Explicit repair; close Codex/ChatGPT first
+& $Control -Action ProviderSync
+& $Control -Action HistoryRecover
+
+# Fast provider-switch assistant
+& $Control -Action SwitchSyncStatus
+& $Control -Action SwitchSyncEnable
+& $Control -Action SwitchSyncDisable
+
+# Isolated self-tests
+& $Control -Action SelfTest
 ```
 
-`Disable` stops the process and removes its startup shortcut while retaining the script and recovery data. Use it before testing a Codex++ release that includes native support.
+### Update recovery is opt-in
+
+`SwitchSyncEnable` synchronizes provider metadata but does not participate in post-AppX-update restarts by default. This avoids competing with the official updater.
+
+Enable recovery only if Codex repeatedly fails to return after a successful package update:
+
+```powershell
+& $Control -Action SwitchSyncEnable -EnableUpdateRecovery
+```
+
+This mode may terminate stale Codex processes and relaunch Codex++ after a detected package-version change.
 
 ## Backups and logs
 
 ```text
-%CODEX_HOME%\backups_state\provider-catalog-sync
-%CODEX_HOME%\logs\provider-catalog-sync.log
+%CODEX_HOME%\backups_state\history-recovery
+%CODEX_HOME%\backups_state\provider-sync
+%CODEX_HOME%\log\provider_switch_bridge.log
+%CODEX_HOME%\log\provider_sync_safe.log
 ```
 
-SQLite databases are backed up using consistent snapshots. For rollout files, the exact original first line and recovery metadata are stored; conversation bodies are not duplicated. The latest ten backup directories are retained.
+SQLite databases use consistent snapshots. Rollout backups contain first-line metadata, file size, and timestamps rather than complete conversation bodies.
 
-## Manual commands
+## Uninstall
 
 ```powershell
-python .\provider_catalog_sync.py --self-test
-python .\provider_catalog_sync.py --status
-python .\provider_catalog_sync.py --once
-python .\provider_catalog_sync.py --version
+& $Control -Action Uninstall
+& $Control -Action Uninstall -RemoveGeneratedData
 ```
+
+Uninstalling does not delete Codex conversation bodies.
 
 ## Limitations
 
-- This addresses sidebar visibility, not cross-provider conversation compatibility.
-- Provider-encrypted historical content may still fail to continue or compact after switching providers.
-- Codex data formats can change. Run `Disable` immediately if a future Codex update causes unexpected behavior.
+- Provider synchronization fixes history visibility; it cannot guarantee that encrypted sessions remain resumable across providers.
+- Close Codex/ChatGPT before running write-enabled history recovery.
+- Codex data formats may change. Disable the watchers if a future update causes unexpected behavior.
 
 ## License
 

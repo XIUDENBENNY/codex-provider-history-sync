@@ -2,6 +2,8 @@ name: Test
 
 on:
   push:
+    branches:
+      - main
   pull_request:
   workflow_dispatch:
 
@@ -23,9 +25,13 @@ jobs:
 
       - name: Python syntax and self-test
         run: |
-          python -m py_compile provider_catalog_sync.py
+          python -m py_compile provider_catalog_sync.py codex_history_recovery.py codex_provider_switch_bridge.py
           python provider_catalog_sync.py --self-test
+          python codex_history_recovery.py --self-test
+          python codex_provider_switch_bridge.py --self-test
           python provider_catalog_sync.py --version
+          python codex_history_recovery.py --version
+          python codex_provider_switch_bridge.py --version
 
       - name: PowerShell syntax
         shell: pwsh
@@ -48,23 +54,33 @@ jobs:
         shell: pwsh
         run: |
           $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'codex-home'
+          $env:CODEX_PROVIDER_SYNC_STARTUP_PATH = Join-Path $env:RUNNER_TEMP 'startup'
+          $env:CODEX_PROVIDER_SYNC_TASK_NAME = 'Codex Provider Switch Sync CI'
           New-Item -ItemType Directory -Path $env:CODEX_HOME -Force | Out-Null
+          New-Item -ItemType Directory -Path $env:CODEX_PROVIDER_SYNC_STARTUP_PATH -Force | Out-Null
           Set-Content -LiteralPath (Join-Path $env:CODEX_HOME 'config.toml') `
             -Value 'model_provider = "openai"' -Encoding ASCII
           & .\install.ps1 -NoStartup
           $control = Join-Path $env:CODEX_HOME 'tools\provider_catalog_sync_control.ps1'
-          $status = & $control -Action Status
-          if (-not $status.ScriptInstalled -or $status.StartupEnabled) {
+          $status = & $control -Action Status |
+            Where-Object { $_.PSObject.Properties.Name -contains 'ScriptInstalled' } |
+            Select-Object -Last 1
+          if (-not $status.ScriptInstalled -or $status.LegacyStartupShortcut) {
             throw 'Unexpected post-install status'
           }
           & $control -Action Start
           Start-Sleep -Seconds 1
-          $status = & $control -Action Status
-          if (-not $status.Running) {
+          $status = & $control -Action Status |
+            Where-Object { $_.PSObject.Properties.Name -contains 'ScriptInstalled' } |
+            Select-Object -Last 1
+          if (-not $status.LegacyWatcherRunning) {
             throw 'Sync process did not start'
           }
           & $control -Action Stop
           & $control -Action Uninstall
           if (Test-Path -LiteralPath (Join-Path $env:CODEX_HOME 'tools\provider_catalog_sync.py')) {
             throw 'Uninstall did not remove the sync script'
+          }
+          if (Test-Path -LiteralPath (Join-Path $env:CODEX_HOME 'tools\codex_history_recovery.py')) {
+            throw 'Uninstall did not remove the history recovery script'
           }
